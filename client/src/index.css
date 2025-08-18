@@ -3,3 +3,12 @@
 @tailwind utilities;
 
 body { @apply bg-gray-50 text-gray-900; }
+/* --- UI polish: global tweaks --- */
+@layer base {
+  html, body { height: 100%; }
+  body { @apply antialiased; }
+  /* clear, accessible focus */
+  :focus-visible { @apply outline-none ring-2 ring-blue-600 ring-offset-2 ring-offset-white; }
+}
+
+/* smooth card shadow + rounded corners are already used in components */

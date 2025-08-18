@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 type QuestionType = "text" | "number" | "radio" | "select" | "checkbox";
@@ -24,6 +24,9 @@ export default function Survey() {
   const [idx, setIdx] = useState(0);
   const navigate = useNavigate();
 
+  // focus the input for each question when the page changes
+  const focusRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
+
   useEffect(() => {
     fetch(`${API}/api/questions`)
       .then(r => r.json())
@@ -35,7 +38,7 @@ export default function Survey() {
 
   function setAnswer(qid: string, v: string) {
     setAnswers(a => ({ ...a, [qid]: v }));
-    setErrors(e => ({ ...e, [qid]: "" }));
+    setErrors(e => ({ ...e, [qid]: "" })); // clear any error for this field
   }
 
   function toggleCheckbox(q: Question, opt: string) {
@@ -73,25 +76,20 @@ export default function Survey() {
       try {
         const re = new RegExp(q.pattern);
         if (!re.test(v)) return "Value is not in the expected format.";
-      } catch {
-        // ignore bad regex from server
-      }
+      } catch { /* ignore bad regex */ }
     }
 
     return null;
   }
 
-  // NEW: separate back/next so back never validates
+  // Back never validates; Next validates current question.
   function goPrev() {
     setIdx(i => Math.max(0, i - 1));
   }
   function goNext() {
     const q = questions[idx];
     const msg = validateOne(q, answers[q.id]);
-    if (msg) {
-      setErrors(e => ({ ...e, [q.id]: msg }));
-      return;
-    }
+    if (msg) { setErrors(e => ({ ...e, [q.id]: msg })); return; }
     setIdx(i => Math.min(questions.length - 1, i + 1));
   }
 
@@ -114,6 +112,19 @@ export default function Survey() {
     navigate(`/review/${json.id}`);
   }
 
+  // Keyboard: Left/Right arrows; Enter for text/number to advance.
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === "ArrowLeft") { e.preventDefault(); goPrev(); }
+      if (e.key === "ArrowRight") { e.preventDefault(); goNext(); }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [idx, answers, questions]);
+
+  // Focus the current input when idx changes
+  useEffect(() => { focusRef.current?.focus(); }, [idx]);
+
   const progress = useMemo(() => {
     const req = questions.filter(q => q.required).length || 1;
     const answered = questions.filter(q => q.required && !!(answers[q.id]?.trim())).length;
@@ -128,22 +139,29 @@ export default function Survey() {
 
   return (
     <div className="space-y-6">
-      {/* Progress */}
+      {/* Sticky progress + mobile stepper */}
       <div className="sticky top-0 z-10 bg-gray-50/80 backdrop-blur pt-2">
         <div className="h-2 bg-gray-200 rounded">
           <div className="h-2 bg-blue-600 rounded" style={{ width: `${progress}%` }} />
         </div>
         <div className="text-sm text-gray-600 mt-1">{progress}% complete</div>
+        <div className="sm:hidden mt-2 flex gap-1 justify-center">
+          {questions.map((_, i) => (
+            <span
+              key={i}
+              className={`h-1.5 rounded-full ${i <= idx ? "bg-blue-600" : "bg-gray-300"}`}
+              style={{ width: `${100 / Math.min(questions.length, 10)}%` }}
+            />
+          ))}
+        </div>
       </div>
 
       <div className="p-5 rounded-2xl bg-white shadow max-w-2xl mx-auto">
         <div className="text-sm text-gray-500">Question {idx + 1} of {questions.length}</div>
 
-        {/* Title with red * for required */}
         <h2 className="text-xl font-semibold mt-1">
           {q.title}{q.required && <span className="text-red-600"> *</span>}
         </h2>
-
         {q.description && <p className="text-gray-600 mt-1">{q.description}</p>}
 
         <div className="mt-4">
@@ -152,8 +170,10 @@ export default function Survey() {
             value={answers[q.id] ?? ""}
             onChange={(v) => setAnswer(q.id, v)}
             onToggle={(opt) => toggleCheckbox(q, opt)}
+            inputRef={focusRef}
+            onAdvance={goNext} // auto-advance for radio/select, Enter on text/number
           />
-          {err && <p className="text-sm text-red-600 mt-2">{err}</p>}
+          {err && <p className="text-sm text-red-600 mt-2" role="alert">{err}</p>}
           {q.type === "number" && (q.min != null || q.max != null) && (
             <p className="text-xs text-gray-500 mt-1">
               {q.min != null ? `Min ${q.min}` : ""}{q.min != null && q.max != null ? " · " : ""}{q.max != null ? `Max ${q.max}` : ""}
@@ -161,6 +181,7 @@ export default function Survey() {
           )}
         </div>
 
+        {/* Buttons (stack on mobile) */}
         <div className="mt-6 flex flex-col sm:flex-row gap-3 justify-between">
           <button
             className="px-4 py-2 rounded-xl border disabled:opacity-50"
@@ -195,19 +216,28 @@ export default function Survey() {
   );
 }
 
-// Keep the type annotation simple (no inline comments) to avoid Babel parse hiccups
-function Field(
-  { question, value, onChange, onToggle }:
-  { question: Question, value: string, onChange: (v: string) => void, onToggle: (opt: string) => void }
-) {
+function Field({
+  question, value, onChange, onToggle, inputRef, onAdvance
+}: {
+  question: Question;
+  value: string;
+  onChange: (v: string) => void;
+  onToggle: (opt: string) => void;
+  inputRef: React.MutableRefObject<HTMLInputElement | HTMLSelectElement | null>;
+  onAdvance: () => void;
+}) {
   const base = "mt-2 w-full rounded-xl border px-3 py-2";
 
   if (question.type === "text") {
     return (
       <input
+        ref={inputRef as React.MutableRefObject<HTMLInputElement | null>}
         className={base}
         value={value}
+        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onAdvance(); } }}
         onChange={e => onChange(e.target.value)}
+        aria-required={!!question.required}
+        aria-invalid={false}
         placeholder={question.title}
       />
     );
@@ -216,10 +246,14 @@ function Field(
   if (question.type === "number") {
     return (
       <input
+        ref={inputRef as React.MutableRefObject<HTMLInputElement | null>}
         type="number"
         className={base}
         value={value}
+        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onAdvance(); } }}
         onChange={e => onChange(e.target.value)}
+        aria-required={!!question.required}
+        inputMode="numeric"
       />
     );
   }
@@ -234,7 +268,7 @@ function Field(
               name={`q-${question.id}`}
               value={opt}
               checked={value === opt}
-              onChange={() => onChange(opt)}
+              onChange={() => { onChange(opt); setTimeout(onAdvance, 0); }}
             />
             <span>{opt}</span>
           </label>
@@ -245,7 +279,13 @@ function Field(
 
   if (question.type === "select") {
     return (
-      <select className={base} value={value} onChange={e => onChange(e.target.value)}>
+      <select
+        ref={inputRef as React.MutableRefObject<HTMLSelectElement | null>}
+        className={base}
+        value={value}
+        onChange={e => { onChange(e.target.value); if (e.target.value) onAdvance(); }}
+        aria-required={!!question.required}
+      >
         <option value="">Select…</option>
         {(question.options || []).map(opt => (
           <option key={opt} value={opt}>{opt}</option>
